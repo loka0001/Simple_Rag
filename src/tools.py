@@ -177,7 +177,11 @@ def safe_eval(expression: str) -> float:
             return _BINARY[type(node.op)](left, right)
         if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
                 and node.func.id in _FUNCTIONS and not node.keywords):
-            return _FUNCTIONS[node.func.id](*[visit(a) for a in node.args])
+            values = [visit(a) for a in node.args]
+            # round(1, -10**7) takes minutes on Python integers.
+            if node.func.id == "round" and len(values) > 1 and abs(values[1]) > 100:
+                raise ValueError("round precision is too large")
+            return _FUNCTIONS[node.func.id](*values)
         raise ValueError("only numbers, + - * / // % ** and basic math functions are allowed")
 
     return visit(ast.parse(expression.strip(), mode="eval").body)

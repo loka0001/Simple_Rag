@@ -23,6 +23,7 @@ def test_calculator_does_arithmetic():
         "abs.__self__",
         "10 ** 10 ** 10",
         "'a' * 100",
+        "round(1, -30000000)",
     ],
 )
 def test_calculator_refuses_anything_but_arithmetic(attack):
@@ -89,3 +90,23 @@ def test_api_reports_model_failures_as_502(monkeypatch):
     monkeypatch.setattr(api, "_agent_executor", object())
     response = TestClient(api.app).post("/query", json={"question": "hello there"})
     assert response.status_code == 502
+
+
+def test_reingesting_an_edited_file_drops_its_old_chunks(tmp_path, monkeypatch):
+    import chromadb
+    import numpy as np
+
+    from src import ingest
+
+    class FakeEmbedder:
+        def __init__(self, *_):
+            pass
+
+        def encode(self, texts, **_):
+            return np.ones((len(texts), 4))
+
+    monkeypatch.setattr(ingest, "SentenceTransformer", FakeEmbedder)
+    collection = chromadb.PersistentClient(path=str(tmp_path)).get_or_create_collection("docs")
+    for text in ("returns within 30 days", "returns within 14 days"):
+        ingest.index_chunks([Document(page_content=text, metadata={"source": "policy.txt"})], collection)
+    assert collection.get()["documents"] == ["returns within 14 days"]

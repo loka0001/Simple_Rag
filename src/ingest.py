@@ -27,6 +27,7 @@ from sentence_transformers import SentenceTransformer
 from src.arabic_utils import (
     detect_language,
     load_arabic_directory,
+    normalize_arabic_text,
 )
 from src.config import get_settings
 
@@ -70,9 +71,13 @@ def load_documents(data_dir: str) -> List[Document]:
         logger.warning("CSV loading error: %s", exc)
 
     # Tag each document with its detected language if not already tagged
+    normalise = get_settings().normalize_arabic
     for doc in docs:
         if "language" not in doc.metadata:
             doc.metadata["language"] = detect_language(doc.page_content)
+            # CSV rows come from the standard loader, so normalise them here.
+            if normalise and doc.metadata["language"] in ("ar", "mixed"):
+                doc.page_content = normalize_arabic_text(doc.page_content)
 
     ar_count = sum(1 for d in docs if d.metadata.get("language") == "ar")
     logger.info(
@@ -191,6 +196,11 @@ def index_chunks(
     logger.info(
         "Embedding %d chunks with multilingual model '%s'...", len(chunks), model_name
     )
+    # Drop what was indexed earlier from these files, so edited text does not linger.
+    sources = sorted({m["source"] for m in metadatas if m.get("source")})
+    if sources:
+        collection.delete(where={"source": {"$in": sources}})
+
     try:
         embeddings = model.encode(texts, show_progress_bar=True, batch_size=32).tolist()
         collection.upsert(
