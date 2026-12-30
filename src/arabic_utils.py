@@ -11,14 +11,14 @@ Features:
     - RTL-aware text display helpers.
 
 Requirements:
-    pip install python-docx pypdf camel-tools  (camel-tools optional, for advanced NLP)
+    pip install python-docx pypdf
 """
 
 import logging
 import re
 import unicodedata
 from pathlib import Path
-from typing import List, Optional
+from typing import List
 
 from langchain_core.documents import Document
 
@@ -41,7 +41,7 @@ _TASHKEEL = re.compile(
 )
 
 # Alef variants → plain alef
-_ALEF_VARIANTS = re.compile(r"[إأآا]")
+_ALEF_VARIANTS = re.compile(r"[إأآ]")
 # Ta marbuta → ha
 _TA_MARBUTA = re.compile(r"ة")
 # Final yaa variants → yaa
@@ -54,31 +54,19 @@ _ALEF_MAQSURA = re.compile(r"ى")
 
 def detect_encoding(file_path: str) -> str:
     """
-    Detect the encoding of a file by trying a prioritized list of Arabic encodings.
+    Pick the first encoding that decodes the whole file.
 
-    Tries UTF-8 first (most modern files), then common legacy Arabic encodings.
-    Falls back to latin-1 as a last resort (never raises).
-
-    Args:
-        file_path: Path to the file.
-
-    Returns:
-        The name of the detected encoding (e.g. "utf-8", "windows-1256").
+    Tries UTF-8 (with or without BOM), then the configured legacy Arabic
+    encodings. Falls back to latin-1, which never fails.
     """
-    cfg = get_settings()
-    encodings_to_try = cfg.arabic_encodings + ["latin-1"]
-
-    for enc in encodings_to_try:
+    raw = Path(file_path).read_bytes()
+    for enc in ["utf-8-sig", *get_settings().arabic_encodings, "latin-1"]:
         try:
-            with open(file_path, "r", encoding=enc, errors="strict") as f:
-                f.read(4096)  # Read a sample to validate
-            logger.debug("Detected encoding '%s' for file: %s", enc, file_path)
+            raw.decode(enc)
             return enc
         except (UnicodeDecodeError, LookupError):
             continue
-
-    logger.warning("Could not reliably detect encoding for %s; defaulting to utf-8.", file_path)
-    return "utf-8"
+    return "latin-1"
 
 
 # ---------------------------------------------------------------------------

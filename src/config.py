@@ -10,14 +10,13 @@ Supported LLM providers:
     - openai : OpenAI-compatible endpoints
 """
 
-import os
 from pathlib import Path
 from functools import lru_cache
 from typing import Literal
 
 from dotenv import load_dotenv
 from pydantic import Field
-from pydantic_settings import BaseSettings
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Load .env file from the project root
 load_dotenv(dotenv_path=Path(__file__).resolve().parents[1] / ".env")
@@ -30,11 +29,11 @@ class Settings(BaseSettings):
     # LLM Provider selection
     # ------------------------------------------------------------------ #
     # Set LLM_PROVIDER to "groq", "ollama", or "openai"
-    llm_provider: Literal["groq", "ollama", "openai"] = Field("groq", alias="LLM_PROVIDER")
+    llm_provider: Literal["groq", "ollama", "openai"] = Field("ollama", alias="LLM_PROVIDER")
 
     # --- Groq ---
     groq_api_key: str = Field("", alias="GROQ_API_KEY")
-    groq_model: str = Field("mixtral-8x7b-32768", alias="GROQ_MODEL")
+    groq_model: str = Field("llama-3.3-70b-versatile", alias="GROQ_MODEL")
 
     # --- Ollama (local) ---
     ollama_base_url: str = Field("http://localhost:11434", alias="OLLAMA_BASE_URL")
@@ -59,11 +58,6 @@ class Settings(BaseSettings):
     reasoning_language: str = Field("auto", alias="REASONING_LANGUAGE")
 
     # ------------------------------------------------------------------ #
-    # HuggingFace
-    # ------------------------------------------------------------------ #
-    hugging_face_api_key: str = Field("", alias="HUGGING_FACE_API_KEY")
-
-    # ------------------------------------------------------------------ #
     # Embedding & Reranking
     # ------------------------------------------------------------------ #
     # Use a multilingual model by default to handle Arabic + English
@@ -71,7 +65,7 @@ class Settings(BaseSettings):
         "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
         alias="EMBEDDING_MODEL",
     )
-    rerank_model: str = Field("bert-base-multilingual-cased", alias="RERANK_MODEL")
+    rerank_model: str = Field("cross-encoder/mmarco-mMiniLMv2-L12-H384-v1", alias="RERANK_MODEL")
 
     # ------------------------------------------------------------------ #
     # Arabic / multilingual settings
@@ -91,26 +85,6 @@ class Settings(BaseSettings):
     chroma_collection_name: str = Field("documents", alias="CHROMA_COLLECTION_NAME")
 
     # ------------------------------------------------------------------ #
-    # Elasticsearch
-    # ------------------------------------------------------------------ #
-    es_host: str = Field("", alias="ES_HOST")
-    es_username: str = Field("elastic", alias="ES_USERNAME")
-    es_password: str = Field("", alias="ES_PASSWORD")
-    es_index_name: str = Field("documents", alias="ES_INDEX_NAME")
-
-    # ------------------------------------------------------------------ #
-    # Neo4j
-    # ------------------------------------------------------------------ #
-    neo4j_uri: str = Field("", alias="NEO4J_URI")
-    neo4j_username: str = Field("neo4j", alias="NEO4J_USERNAME")
-    neo4j_password: str = Field("", alias="NEO4J_PASSWORD")
-
-    # ------------------------------------------------------------------ #
-    # Search tools
-    # ------------------------------------------------------------------ #
-    serper_api_key: str = Field("", alias="SERPER_API_KEY")
-
-    # ------------------------------------------------------------------ #
     # LangSmith (optional tracing)
     # ------------------------------------------------------------------ #
     langchain_tracing_v2: str = Field("false", alias="LANGCHAIN_TRACING_V2")
@@ -128,9 +102,7 @@ class Settings(BaseSettings):
     chunk_size: int = Field(512, alias="CHUNK_SIZE")
     chunk_overlap: int = Field(64, alias="CHUNK_OVERLAP")
 
-    class Config:
-        env_file = ".env"
-        populate_by_name = True
+    model_config = SettingsConfigDict(env_file=".env", populate_by_name=True, extra="ignore")
 
 
 @lru_cache(maxsize=1)

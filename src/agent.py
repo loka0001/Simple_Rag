@@ -108,32 +108,26 @@ def run_agent(
         llm = get_llm()
         query = reformulate_query_with_llm(query, llm)
 
-    # --- Step 1: Run ReAct agent to get raw answer + retrieve context ---
-    try:
-        result = agent_executor.invoke({"input": query})
-        raw_answer = result.get("output", "")
-        if not raw_answer:
-            raise RuntimeError("Agent returned an empty response.")
-    except Exception as exc:
-        logger.error("Agent execution failed: %s", exc)
-        return f"I encountered an error while processing your question: {exc}"
+    # --- Step 1: Run ReAct agent to get the answer ---
+    result = agent_executor.invoke({"input": query})
+    raw_answer = result.get("output", "")
+    if not raw_answer:
+        raise RuntimeError("Agent returned an empty response.")
 
-    # --- Step 2: Optionally wrap with reasoning chain ---
     if not use_reasoning:
         return raw_answer
 
-    # Retrieve context for grounding the reasoning explanation
+    # --- Step 2: Explain it, grounded in the retrieved chunks and the agent's answer ---
     try:
-        context_docs = retrieve(query, top_k=5, rerank=True, compress=False)
+        context_docs = retrieve(query, top_k=5)
     except Exception as exc:
         logger.warning("Could not retrieve context for reasoning chain: %s", exc)
-        context_docs = [raw_answer]  # Use the agent's own answer as context fallback
+        context_docs = []
 
-    reasoning_llm = get_reasoning_llm()
     reasoned: ReasonedResponse = generate_reasoned_response(
         question=query,
-        context_chunks=context_docs,
-        llm=reasoning_llm,
+        context_chunks=[*context_docs, f"Draft answer from the agent: {raw_answer}"],
+        llm=get_reasoning_llm(),
         language=language if language in ("ar", "en") else "en",
     )
 

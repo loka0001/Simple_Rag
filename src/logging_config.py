@@ -41,5 +41,5 @@ def setup_logging(
         root_logger.addHandler(file_handler)
 
     # Quieten noisy third-party loggers
-    for noisy in ("httpx", "httpcore", "urllib3", "elastic_transport"):
+    for noisy in ("httpx", "httpcore", "urllib3"):
         logging.getLogger(noisy).setLevel(logging.WARNING)

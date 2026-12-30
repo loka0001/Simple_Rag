@@ -6,18 +6,18 @@ Tools:
 - RAGRetrievalTool  : Retrieves context from the vector / hybrid store.
 - WebSearchTool     : DuckDuckGo-based fallback web search.
 - WikipediaTool     : Wikipedia lookup for factual questions.
-- CalculatorTool    : Safe numeric expression evaluator.
-- GraphQueryTool    : Query the Neo4j knowledge graph via natural language.
+- CalculatorTool    : Arithmetic evaluator that never calls eval().
 """
 
+import ast
 import logging
 import math
-from typing import Optional, Type
+import operator
+from typing import Type
 
 from langchain.tools import BaseTool
 from pydantic import BaseModel, Field
 
-from src.config import get_settings
 from src.retriever import retrieve
 
 logger = logging.getLogger(__name__)
@@ -45,7 +45,7 @@ class RAGRetrievalTool(BaseTool):
     """
     Retrieve relevant documents from the local knowledge base.
 
-    Uses semantic + keyword fusion retrieval with cross-encoder reranking.
+    Fuses vector and BM25 keyword retrieval, then reranks.
     Falls back gracefully if the vector store is unavailable.
     """
 
@@ -58,7 +58,7 @@ class RAGRetrievalTool(BaseTool):
 
     def _run(self, query: str) -> str:
         try:
-            docs = retrieve(query, top_k=5, rerank=True, compress=True)
+            docs = retrieve(query, top_k=5)
             if not docs:
                 return "No relevant documents found in the knowledge base."
             return "\n\n---\n\n".join(docs)
@@ -141,83 +141,67 @@ class WikipediaTool(BaseTool):
 # Calculator Tool
 # ---------------------------------------------------------------------------
 
-class CalculatorTool(BaseTool):
-    """
-    Evaluate safe mathematical expressions.
+_BINARY = {
+    ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv,
+    ast.FloorDiv: operator.floordiv, ast.Mod: operator.mod, ast.Pow: operator.pow,
+}
+_UNARY = {ast.UAdd: operator.pos, ast.USub: operator.neg}
+_FUNCTIONS = {
+    "abs": abs, "round": round, "sqrt": math.sqrt, "log": math.log, "log10": math.log10,
+    "sin": math.sin, "cos": math.cos, "tan": math.tan,
+}
+_CONSTANTS = {"pi": math.pi, "e": math.e}
 
-    Supports standard arithmetic, exponentiation, and common math functions.
-    Rejects any expression containing non-numeric characters to prevent injection.
+
+def safe_eval(expression: str) -> float:
     """
+    Evaluate arithmetic only.
+
+    The expression comes from an LLM that reads web pages and documents, so it is
+    untrusted: eval() with an empty builtins dict can still be escaped.
+    """
+    if len(expression) > 200:
+        raise ValueError("expression is too long")
+
+    def visit(node):
+        if isinstance(node, ast.Constant) and type(node.value) in (int, float):
+            return node.value
+        if isinstance(node, ast.Name) and node.id in _CONSTANTS:
+            return _CONSTANTS[node.id]
+        if isinstance(node, ast.UnaryOp) and type(node.op) in _UNARY:
+            return _UNARY[type(node.op)](visit(node.operand))
+        if isinstance(node, ast.BinOp) and type(node.op) in _BINARY:
+            left, right = visit(node.left), visit(node.right)
+            if isinstance(node.op, ast.Pow) and (abs(right) > 1000 or abs(left) > 1e6):
+                raise ValueError("power is too large")
+            return _BINARY[type(node.op)](left, right)
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                and node.func.id in _FUNCTIONS and not node.keywords):
+            return _FUNCTIONS[node.func.id](*[visit(a) for a in node.args])
+        raise ValueError("only numbers, + - * / // % ** and basic math functions are allowed")
+
+    return visit(ast.parse(expression.strip(), mode="eval").body)
+
+
+class CalculatorTool(BaseTool):
+    """Evaluate arithmetic expressions without eval()."""
 
     name: str = "calculator"
     description: str = (
         "Evaluate mathematical expressions. "
-        "Input must be a valid numeric expression like '2 ** 10' or 'sqrt(144)'."
+        "Input must be a numeric expression like '2 ** 10' or 'sqrt(144)'."
     )
     args_schema: Type[BaseModel] = ExpressionInput
-    _SAFE_NAMES: dict = {
-        "abs": abs, "round": round,
-        "sqrt": math.sqrt, "log": math.log, "log10": math.log10,
-        "sin": math.sin, "cos": math.cos, "tan": math.tan,
-        "pi": math.pi, "e": math.e,
-    }
 
     def _run(self, expression: str) -> str:
         try:
-            result = eval(expression, {"__builtins__": {}}, self._SAFE_NAMES)  # noqa: S307
-            return str(result)
+            return str(safe_eval(expression))
         except Exception as exc:
             logger.warning("CalculatorTool failed for '%s': %s", expression, exc)
             return f"Could not evaluate expression: {exc}"
 
     async def _arun(self, expression: str) -> str:
         return self._run(expression)
-
-
-# ---------------------------------------------------------------------------
-# Knowledge Graph Query Tool
-# ---------------------------------------------------------------------------
-
-class GraphQueryTool(BaseTool):
-    """
-    Query the Neo4j knowledge graph using natural language.
-
-    Converts the user's question into a Cypher query via an LLM, executes it
-    against Neo4j, and returns the results as a formatted string.
-    Gracefully handles missing Neo4j configuration.
-    """
-
-    name: str = "knowledge_graph_query"
-    description: str = (
-        "Query the Neo4j knowledge graph for structured relationship data. "
-        "Use for questions about entities and their connections (e.g., 'Who works with X?')."
-    )
-    args_schema: Type[BaseModel] = QueryInput
-
-    def _run(self, query: str) -> str:
-        cfg = get_settings()
-        if not cfg.neo4j_uri or not cfg.neo4j_password:
-            return "Knowledge graph is not configured (NEO4J_URI / NEO4J_PASSWORD missing)."
-        try:
-            from langchain_community.graphs import Neo4jGraph
-            from langchain.chains import GraphCypherQAChain
-            from src.llm_factory import get_llm
-
-            graph = Neo4jGraph(
-                url=cfg.neo4j_uri,
-                username=cfg.neo4j_username,
-                password=cfg.neo4j_password,
-            )
-            llm = get_llm()
-            chain = GraphCypherQAChain.from_llm(llm, graph=graph, verbose=False)
-            result = chain.invoke({"query": query})
-            return result.get("result", "No result from knowledge graph.")
-        except Exception as exc:
-            logger.error("GraphQueryTool error: %s", exc)
-            return f"Knowledge graph query failed: {exc}"
-
-    async def _arun(self, query: str) -> str:
-        return self._run(query)
 
 
 # ---------------------------------------------------------------------------
@@ -236,5 +220,4 @@ def get_tools() -> list:
         WebSearchTool(),
         WikipediaTool(),
         CalculatorTool(),
-        GraphQueryTool(),
     ]

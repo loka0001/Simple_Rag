@@ -7,9 +7,9 @@ Responsibilities:
 - Auto-detect and handle Arabic encoding / normalization.
 - Split documents into token-aware chunks.
 - Embed chunks using a multilingual model and persist them to ChromaDB.
-- Optionally index chunks into Elasticsearch for hybrid (BM25) search.
 """
 
+import hashlib
 import logging
 from pathlib import Path
 from typing import List, Optional
@@ -19,8 +19,6 @@ from chromadb.config import Settings as ChromaSettings
 from langchain_text_splitters import TokenTextSplitter
 from langchain_community.document_loaders import (
     DirectoryLoader,
-    PyPDFLoader,
-    TextLoader,
     CSVLoader,
 )
 from langchain_core.documents import Document
@@ -154,6 +152,12 @@ def get_chroma_collection(collection_name: Optional[str] = None) -> chromadb.Col
     return collection
 
 
+def chunk_id(chunk: Document) -> str:
+    """Stable per source and content, so ingesting again never overwrites other files."""
+    key = f"{chunk.metadata.get('source', '')}\0{chunk.metadata.get('page', '')}\0{chunk.page_content}"
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()
+
+
 def index_chunks(
     chunks: List[Document],
     collection: chromadb.Collection,
@@ -176,7 +180,13 @@ def index_chunks(
 
     texts = [chunk.page_content for chunk in chunks]
     metadatas = [chunk.metadata for chunk in chunks]
-    ids = [f"chunk_{i}" for i in range(len(chunks))]
+    ids = [chunk_id(chunk) for chunk in chunks]
+
+    # Identical chunks share an id and Chroma rejects repeated ids in one call.
+    unique = {i: (t, m) for i, t, m in zip(ids, texts, metadatas)}
+    ids = list(unique)
+    texts = [unique[i][0] for i in ids]
+    metadatas = [unique[i][1] for i in ids]
 
     logger.info(
         "Embedding %d chunks with multilingual model '%s'...", len(chunks), model_name
@@ -189,93 +199,17 @@ def index_chunks(
             embeddings=embeddings,
             metadatas=metadatas,
         )
-        logger.info("Indexed %d chunks into ChromaDB.", len(chunks))
+        logger.info("Indexed %d chunks into ChromaDB.", len(ids))
     except Exception as exc:
         logger.error("Failed to index chunks into ChromaDB: %s", exc)
         raise
-
-
-def index_to_elasticsearch(chunks: List[Document], index_name: Optional[str] = None) -> None:
-    """
-    Index document chunks into Elasticsearch for keyword-based (BM25) retrieval.
-
-    Arabic documents are indexed with their normalized text and tagged with
-    language metadata for potential language-specific querying.
-
-    Args:
-        chunks:     Chunked documents to index.
-        index_name: Override the default Elasticsearch index name.
-    """
-    from elasticsearch import Elasticsearch, ConnectionError as ESConnectionError
-
-    cfg = get_settings()
-    if not cfg.es_host:
-        logger.warning("ES_HOST not configured; skipping Elasticsearch indexing.")
-        return
-
-    try:
-        es = Elasticsearch(
-            hosts=[cfg.es_host],
-            http_auth=(cfg.es_username, cfg.es_password),
-        )
-        if not es.ping():
-            raise ESConnectionError("Elasticsearch ping failed.")
-    except Exception as exc:
-        logger.error("Cannot connect to Elasticsearch: %s", exc)
-        return
-
-    idx = index_name or cfg.es_index_name
-    if not es.indices.exists(index=idx):
-        # Arabic analyzer support for better tokenization
-        es.indices.create(
-            index=idx,
-            body={
-                "settings": {
-                    "analysis": {
-                        "analyzer": {
-                            "arabic_analyzer": {
-                                "type": "arabic"
-                            }
-                        }
-                    }
-                },
-                "mappings": {
-                    "properties": {
-                        "content": {
-                            "type": "text",
-                            "analyzer": "arabic",
-                            "fields": {"english": {"type": "text", "analyzer": "english"}},
-                        },
-                        "language": {"type": "keyword"},
-                        "source": {"type": "keyword"},
-                    }
-                },
-            },
-        )
-        logger.info("Created Elasticsearch index '%s' with Arabic analyzer.", idx)
-
-    for i, chunk in enumerate(chunks):
-        try:
-            es.index(
-                index=idx,
-                id=i,
-                body={
-                    "content": chunk.page_content,
-                    "language": chunk.metadata.get("language", "unknown"),
-                    "source": chunk.metadata.get("source", ""),
-                },
-            )
-        except Exception as exc:
-            logger.warning("Failed to index chunk %d to ES: %s", i, exc)
-
-    logger.info("Indexed %d chunks into Elasticsearch index '%s'.", len(chunks), idx)
 
 
 # ---------------------------------------------------------------------------
 # Convenience entry-point
 # ---------------------------------------------------------------------------
 
-def run_ingestion_pipeline(data_dir: str, use_elasticsearch: bool = False) -> None:
+def run_ingestion_pipeline(data_dir: str) -> int:
     """
     Full ingestion pipeline: load → chunk → embed → index.
 
@@ -283,19 +217,19 @@ def run_ingestion_pipeline(data_dir: str, use_elasticsearch: bool = False) -> No
     encoding detection and text normalization.
 
     Args:
-        data_dir:          Directory containing raw source documents.
-        use_elasticsearch: Also index into Elasticsearch when True.
+        data_dir: Directory containing raw source documents.
+
+    Returns:
+        The number of chunks produced.
     """
     documents = load_documents(data_dir)
     if not documents:
         logger.warning("No documents found in '%s'. Ingestion aborted.", data_dir)
-        return
+        return 0
 
     chunks = chunk_documents(documents)
     collection = get_chroma_collection()
     index_chunks(chunks, collection)
 
-    if use_elasticsearch:
-        index_to_elasticsearch(chunks)
-
     logger.info("Ingestion pipeline complete.")
+    return len(chunks)

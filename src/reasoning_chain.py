@@ -81,7 +81,7 @@ class ReasonedResponse(BaseModel):
         if is_arabic:
             sections = [
                 f"\n{sep}",
-                f"🤔 **خطوات التفكير:**",
+                "🤔 **خطوات التفكير:**",
             ]
             for i, step in enumerate(self.reasoning_steps, 1):
                 sections.append(f"  {i}. {step}")
@@ -215,11 +215,19 @@ def _parse_reasoning_response(raw: str, question: str, language: str) -> Reasone
     Returns:
         A populated ReasonedResponse instance.
     """
+    # Reasoning models such as deepseek-r1 think out loud before answering.
+    raw = re.sub(r"<think>.*?</think>", "", raw, flags=re.DOTALL).strip()
+
     # Strip markdown code fences if present
     cleaned = re.sub(r"```(?:json)?\s*", "", raw).strip().rstrip("`").strip()
 
     # Remove JavaScript-style trailing commas
     cleaned = re.sub(r",\s*([}\]])", r"\1", cleaned)
+
+    # Ignore any chatter around the JSON object.
+    start, end = cleaned.find("{"), cleaned.rfind("}")
+    if 0 <= start < end:
+        cleaned = cleaned[start:end + 1]
 
     try:
         data = json.loads(cleaned)
@@ -228,11 +236,11 @@ def _parse_reasoning_response(raw: str, question: str, language: str) -> Reasone
             language=language,
             reasoning_steps=data.get("reasoning_steps", []),
             answer=data.get("answer", raw),
-            confidence=float(data.get("confidence", 0.5)),
+            confidence=min(max(float(data.get("confidence", 0.5)), 0.0), 1.0),
             sources_used=data.get("sources_used", []),
             explanation=data.get("explanation", ""),
         )
-    except (json.JSONDecodeError, ValueError) as exc:
+    except (TypeError, ValueError, AttributeError) as exc:
         logger.warning("Failed to parse reasoning JSON (%s); using raw answer.", exc)
         return ReasonedResponse(
             question=question,
