@@ -1,4 +1,4 @@
-﻿# Virtual environments
+# Virtual environments
 venv/
 .venv/
 .env/
@@ -13,3 +13,8 @@ __pycache__/
 
 # VS Code (اختياري)
 .vscode/
+
+# Local state and secrets
+.env
+!.env.example
+data/chroma_db/
